@@ -103,6 +103,8 @@ jobs:
           import android.view.Gravity
           import android.view.View
           import android.view.ViewGroup
+          import android.speech.tts.TextToSpeech
+          import android.speech.tts.Voice
           import android.widget.*
 
           class MainActivity : Activity() {
@@ -150,7 +152,24 @@ jobs:
                       startForegroundService(Intent(this, NoorService::class.java))
                       Toast.makeText(this, "Noor sun rahi hai. Bolo: Noor...", Toast.LENGTH_LONG).show()
                   }, px(52), 18)
+                  var vs: List<Voice> = emptyList()
+                  var vi = -1
+                  var vt: TextToSpeech? = null
+                  vt = TextToSpeech(this) { st ->
+                      if (st == TextToSpeech.SUCCESS) vs = (vt?.voices ?: emptySet<Voice>()).filter { it.locale.language == "hi" || it.locale.language == "ur" }.sortedBy { it.name }
+                  }
                   add(btn("Noor roko", false) { stopService(Intent(this, NoorService::class.java)) }, px(48), 10)
+                  add(btn("Awaaz badlo (female)", false) {
+                      if (vs.isEmpty()) Toast.makeText(this, "Hindi awaaz nahi mili. Phone ki Text-to-speech settings mein Google voice install karo.", Toast.LENGTH_LONG).show()
+                      else {
+                          vi = (vi + 1) % vs.size
+                          val v = vs[vi]
+                          vt?.setVoice(v); vt?.setPitch(1.1f)
+                          vt?.speak("मैं नूर हूँ", TextToSpeech.QUEUE_FLUSH, null, "t")
+                          p.edit().putString("voice", v.name).apply()
+                          Toast.makeText(this, "Awaaz " + (vi + 1) + "/" + vs.size + ". Pasand aaye to Noor roko aur dobara shuru karo.", Toast.LENGTH_SHORT).show()
+                      }
+                  }, px(48), 10)
                   add(btn("1. Phone control ON (Accessibility)", false) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }, px(48), 24)
                   add(btn("2. Display over apps ON", false) { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }, px(48), 10)
                   add(btn("3. Battery restriction hatao", false) { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) }, px(48), 10)
@@ -220,7 +239,10 @@ jobs:
                   wl?.acquire()
                   tts = TextToSpeech(this) { st ->
                       if (st == TextToSpeech.SUCCESS) {
-                          tts?.setLanguage(Locale("hi", "IN")); tts?.setPitch(0.85f); tts?.setSpeechRate(0.95f)
+                          tts?.setLanguage(Locale("hi", "IN"))
+                          val vn = prefs.getString("voice", "") ?: ""
+                          tts?.voices?.firstOrNull { it.name == vn }?.let { tts?.setVoice(it) }
+                          tts?.setPitch(1.1f); tts?.setSpeechRate(0.95f)
                           tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                               override fun onStart(id: String?) {}
                               override fun onDone(id: String?) { doneSpeaking() }
