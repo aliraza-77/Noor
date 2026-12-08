@@ -49,7 +49,7 @@ jobs:
                   <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
               </queries>
               <application android:label="Noor" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-                  <activity android:name=".MainActivity" android:exported="true">
+                  <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
@@ -94,20 +94,32 @@ jobs:
           import android.Manifest
           import android.app.Activity
           import android.content.Intent
+          import android.content.SharedPreferences
+          import android.content.pm.PackageManager
           import android.graphics.Color
           import android.graphics.drawable.GradientDrawable
           import android.net.Uri
           import android.os.Bundle
+          import android.os.PowerManager
           import android.provider.Settings
+          import android.speech.tts.TextToSpeech
+          import android.speech.tts.Voice
           import android.text.InputType
           import android.view.Gravity
           import android.view.View
           import android.view.ViewGroup
-          import android.speech.tts.TextToSpeech
-          import android.speech.tts.Voice
+          import android.view.inputmethod.EditorInfo
           import android.widget.*
 
           class MainActivity : Activity() {
+              private lateinit var p: SharedPreferences
+              private var chatOn = false
+              private var statusTv: TextView? = null
+              private var logCol: LinearLayout? = null
+              private var logScroll: ScrollView? = null
+              private val checks = ArrayList<Triple<Button, String, () -> Boolean>>()
+              private val bg = Color.parseColor("#06070D")
+
               private fun px(v: Int) = (v * resources.displayMetrics.density).toInt()
 
               private fun field(h: String, value: String, secret: Boolean): EditText = EditText(this).apply {
@@ -127,53 +139,157 @@ jobs:
                   setOnClickListener { onClick() }
               }
 
+              private fun orbView(): View = View(this).apply {
+                  background = GradientDrawable().apply {
+                      shape = GradientDrawable.OVAL; gradientType = GradientDrawable.RADIAL_GRADIENT; gradientRadius = px(70).toFloat()
+                      colors = intArrayOf(Color.parseColor("#B8F4FF"), Color.parseColor("#22B8E0"), Color.parseColor("#0A1B2E"))
+                  }
+              }
+
+              private fun micOk() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+              private fun ready() = (p.getString("key", "") ?: "").isNotBlank() && micOk() && NoorAccessibility.inst != null && Settings.canDrawOverlays(this)
+
               override fun onCreate(b: Bundle?) {
                   super.onCreate(b)
-                  val p = getSharedPreferences("noor", MODE_PRIVATE)
+                  p = getSharedPreferences("noor", MODE_PRIVATE)
                   requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE, Manifest.permission.READ_CONTACTS, Manifest.permission.SEND_SMS, Manifest.permission.POST_NOTIFICATIONS), 1)
-                  val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(px(24), px(56), px(24), px(32)) }
+                  if (ready()) showChat() else showSetup()
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  if (chatOn) refreshLog() else if (ready()) showChat() else refreshChecks()
+              }
+
+              override fun onPause() {
+                  NoorService.onLog = null; NoorService.onState = null
+                  super.onPause()
+              }
+
+              private fun refreshChecks() {
+                  for ((b, label, ok) in checks) {
+                      val o = ok()
+                      b.text = (if (o) "\u2713 " else "\u25CB ") + label
+                      b.setTextColor(if (o) Color.parseColor("#4ADE80") else Color.WHITE)
+                  }
+              }
+
+              private fun showSetup() {
+                  chatOn = false
+                  checks.clear()
+                  val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(px(24), px(48), px(24), px(32)) }
                   fun add(v: View, h: Int = ViewGroup.LayoutParams.WRAP_CONTENT, top: Int = 12) {
                       col.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h).apply { topMargin = px(top) })
                   }
-                  val orb = View(this).apply {
-                      background = GradientDrawable().apply {
-                          shape = GradientDrawable.OVAL; gradientType = GradientDrawable.RADIAL_GRADIENT; gradientRadius = px(70).toFloat()
-                          colors = intArrayOf(Color.parseColor("#B8F4FF"), Color.parseColor("#22B8E0"), Color.parseColor("#0A1B2E"))
-                      }
-                  }
-                  col.addView(orb, LinearLayout.LayoutParams(px(140), px(140)))
-                  add(TextView(this).apply { text = "NOOR"; textSize = 22f; letterSpacing = 0.4f; gravity = Gravity.CENTER; setTextColor(Color.parseColor("#7FE7FF")) }, top = 20)
-                  add(TextView(this).apply { text = "Bas bolo: Noor, ..."; textSize = 14f; gravity = Gravity.CENTER; setTextColor(Color.parseColor("#7D8AA5")) }, top = 4)
+                  col.addView(orbView(), LinearLayout.LayoutParams(px(110), px(110)))
+                  add(TextView(this).apply { text = "NOOR"; textSize = 22f; letterSpacing = 0.4f; gravity = Gravity.CENTER; setTextColor(Color.parseColor("#7FE7FF")) }, top = 16)
+                  add(TextView(this).apply { text = "Setup: neeche sab ON karo, phir Aage chalo"; textSize = 13f; gravity = Gravity.CENTER; setTextColor(Color.parseColor("#7D8AA5")) }, top = 4)
                   val key = field("Gemini API key", p.getString("key", "") ?: "", true)
                   val me = field("Tumhara naam", p.getString("me", "") ?: "", false)
-                  add(key, px(50), 28); add(me, px(50), 10)
-                  add(btn("Noor shuru karo", true) {
-                      p.edit().putString("key", key.text.toString().trim()).putString("me", me.text.toString().trim()).apply()
-                      startForegroundService(Intent(this, NoorService::class.java))
-                      Toast.makeText(this, "Noor sun rahi hai. Bolo: Noor...", Toast.LENGTH_LONG).show()
-                  }, px(52), 18)
+                  val gv = field("Noor ki awaaz (Sulafat)", p.getString("gv", "Sulafat") ?: "Sulafat", false)
+                  add(key, px(50), 22); add(me, px(50), 10); add(gv, px(50), 10)
+                  fun chk(label: String, ok: () -> Boolean, open: () -> Unit) {
+                      val b = btn(label, false) { open() }
+                      checks.add(Triple(b, label, ok))
+                      add(b, px(48), 10)
+                  }
+                  chk("1. Mic ki ijazat", { micOk() }, { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE, Manifest.permission.READ_CONTACTS, Manifest.permission.SEND_SMS), 1) })
+                  chk("2. Phone control (Accessibility)", { NoorAccessibility.inst != null }, { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+                  chk("3. Display over apps", { Settings.canDrawOverlays(this) }, { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) })
+                  chk("4. Battery restriction hatao", { (getSystemService(POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName) }, { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) })
+                  add(btn("Aage chalo", true) {
+                      if (key.text.toString().isBlank()) Toast.makeText(this, "Pehle Gemini key daalo", Toast.LENGTH_SHORT).show()
+                      else {
+                          p.edit().putString("key", key.text.toString().trim()).putString("me", me.text.toString().trim())
+                              .putString("gv", gv.text.toString().trim().ifBlank { "Sulafat" }).apply()
+                          showChat()
+                      }
+                  }, px(52), 22)
                   var vs: List<Voice> = emptyList()
                   var vi = -1
                   var vt: TextToSpeech? = null
                   vt = TextToSpeech(this) { st ->
                       if (st == TextToSpeech.SUCCESS) vs = (vt?.voices ?: emptySet<Voice>()).filter { it.locale.language == "hi" || it.locale.language == "ur" }.sortedBy { it.name }
                   }
-                  add(btn("Noor roko", false) { stopService(Intent(this, NoorService::class.java)) }, px(48), 10)
-                  add(btn("Awaaz badlo (female)", false) {
-                      if (vs.isEmpty()) Toast.makeText(this, "Hindi awaaz nahi mili. Phone ki Text-to-speech settings mein Google voice install karo.", Toast.LENGTH_LONG).show()
+                  add(btn("Backup awaaz badlo", false) {
+                      if (vs.isEmpty()) Toast.makeText(this, "Hindi awaaz nahi mili", Toast.LENGTH_LONG).show()
                       else {
                           vi = (vi + 1) % vs.size
                           val v = vs[vi]
                           vt?.setVoice(v); vt?.setPitch(1.1f)
                           vt?.speak("मैं नूर हूँ", TextToSpeech.QUEUE_FLUSH, null, "t")
                           p.edit().putString("voice", v.name).apply()
-                          Toast.makeText(this, "Awaaz " + (vi + 1) + "/" + vs.size + ". Pasand aaye to Noor roko aur dobara shuru karo.", Toast.LENGTH_SHORT).show()
                       }
                   }, px(48), 10)
-                  add(btn("1. Phone control ON (Accessibility)", false) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }, px(48), 24)
-                  add(btn("2. Display over apps ON", false) { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }, px(48), 10)
-                  add(btn("3. Battery restriction hatao", false) { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) }, px(48), 10)
-                  setContentView(ScrollView(this).apply { setBackgroundColor(Color.parseColor("#06070D")); addView(col) })
+                  add(btn("Noor roko", false) { stopService(Intent(this, NoorService::class.java)) }, px(48), 10)
+                  setContentView(ScrollView(this).apply { setBackgroundColor(bg); addView(col) })
+                  refreshChecks()
+              }
+
+              private fun showChat() {
+                  chatOn = true
+                  startForegroundService(Intent(this, NoorService::class.java))
+                  val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(bg); setPadding(px(16), px(44), px(16), px(12)) }
+                  val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                  head.addView(orbView(), LinearLayout.LayoutParams(px(54), px(54)))
+                  val tx = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(14), 0, 0, 0) }
+                  tx.addView(TextView(this).apply { text = "NOOR"; textSize = 18f; letterSpacing = 0.3f; setTextColor(Color.parseColor("#7FE7FF")) })
+                  val st = TextView(this).apply { text = "Bolo: Noor, ..."; textSize = 13f; setTextColor(Color.parseColor("#7D8AA5")) }
+                  statusTv = st
+                  tx.addView(st)
+                  head.addView(tx, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                  head.addView(btn("\u2699", false) { showSetup() }, LinearLayout.LayoutParams(px(56), px(46)))
+                  root.addView(head)
+                  val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, px(12), 0, px(12)) }
+                  val sc = ScrollView(this).apply { addView(col) }
+                  logCol = col; logScroll = sc
+                  root.addView(sc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+                  val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                  val input = field("Noor se likh kar poochho...", "", false)
+                  fun send() {
+                      val t = input.text.toString().trim()
+                      if (t.isEmpty()) return
+                      input.setText("")
+                      val s = NoorService.inst
+                      if (s == null) {
+                          startForegroundService(Intent(this, NoorService::class.java))
+                          Toast.makeText(this, "Noor shuru ho rahi hai, 2 second baad dobara bhejo", Toast.LENGTH_SHORT).show()
+                      } else s.process(t)
+                  }
+                  input.imeOptions = EditorInfo.IME_ACTION_SEND
+                  input.setOnEditorActionListener { _, _, _ -> send(); true }
+                  row.addView(input, LinearLayout.LayoutParams(0, px(50), 1f))
+                  row.addView(btn("Bhejo", true) { send() }, LinearLayout.LayoutParams(px(88), px(50)).apply { leftMargin = px(8) })
+                  root.addView(row)
+                  setContentView(root)
+                  refreshLog()
+              }
+
+              private fun refreshLog() {
+                  val c = logCol ?: return
+                  c.removeAllViews()
+                  val copy = synchronized(NoorService.logs) { ArrayList(NoorService.logs) }
+                  if (copy.isEmpty()) addBubble("Noor", "Assalam o alaikum! Main Noor hoon. Bolo: Noor, ... ya neeche likho.")
+                  for ((who, t) in copy) addBubble(who, t)
+                  NoorService.onLog = { who, t -> runOnUiThread { addBubble(who, t) } }
+                  NoorService.onState = { s -> runOnUiThread { statusTv?.text = s } }
+              }
+
+              private fun addBubble(who: String, t: String) {
+                  val c = logCol ?: return
+                  val me = who == "User"
+                  val tv = TextView(this).apply {
+                      text = t; textSize = 15f; setTextColor(Color.WHITE); setPadding(px(14), px(10), px(14), px(10))
+                      maxWidth = (resources.displayMetrics.widthPixels * 0.8).toInt()
+                      background = GradientDrawable().apply {
+                          cornerRadius = px(16).toFloat(); setColor(Color.parseColor(if (me) "#13264A" else "#0E1220"))
+                          if (!me) setStroke(px(1), Color.parseColor("#1F5C70"))
+                      }
+                  }
+                  c.addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                      gravity = if (me) Gravity.END else Gravity.START; topMargin = px(8)
+                  })
+                  logScroll?.post { logScroll?.fullScroll(View.FOCUS_DOWN) }
               }
           }
           NOOR_EOF
@@ -191,6 +307,10 @@ jobs:
           import android.content.SharedPreferences
           import android.content.pm.ServiceInfo
           import android.net.Uri
+          import android.media.AudioAttributes
+          import android.media.AudioFormat
+          import android.media.AudioTrack
+          import android.util.Base64
           import android.os.Build
           import android.os.Bundle
           import android.os.Handler
@@ -213,6 +333,12 @@ jobs:
           import java.util.Locale
 
           class NoorService : Service() {
+              companion object {
+                  var inst: NoorService? = null
+                  var onLog: ((String, String) -> Unit)? = null
+                  var onState: ((String) -> Unit)? = null
+                  val logs = ArrayList<Pair<String, String>>()
+              }
               private val main = Handler(Looper.getMainLooper())
               private var rec: SpeechRecognizer? = null
               private var tts: TextToSpeech? = null
@@ -229,6 +355,7 @@ jobs:
 
               override fun onCreate() {
                   super.onCreate()
+                  inst = this
                   prefs = getSharedPreferences("noor", MODE_PRIVATE)
                   val nm = getSystemService(NotificationManager::class.java)
                   nm.createNotificationChannel(NotificationChannel("noor", "Noor", NotificationManager.IMPORTANCE_LOW))
@@ -262,19 +389,76 @@ jobs:
 
               override fun onDestroy() {
                   running = false
+                  inst = null
                   rec?.destroy(); tts?.shutdown(); wl?.release()
                   super.onDestroy()
               }
 
               private fun doneSpeaking() { speaking = false; main.postDelayed({ listen() }, 250) }
 
+              private fun log(who: String, t: String) {
+                  synchronized(logs) { logs.add(Pair(who, t)); if (logs.size > 60) logs.removeAt(0) }
+                  main.post { onLog?.invoke(who, t) }
+              }
+
+              private fun state(s: String) { main.post { onState?.invoke(s) } }
+
               private fun say(reply: String, spoken: String) {
                   main.post {
-                      if (!ttsReady) { speaking = false; listen(); return@post }
+                      log("Noor", reply)
                       speaking = true
                       rec?.cancel()
-                      tts?.speak(spoken.ifBlank { reply }, TextToSpeech.QUEUE_FLUSH, null, "noor")
+                      state("Bol rahi hoon...")
+                      val txt = spoken.ifBlank { reply }
+                      val key = prefs.getString("key", "") ?: ""
+                      if (key.isBlank()) { localSpeak(txt); return@post }
+                      Thread {
+                          try { cloudSpeak(txt, key) } catch (e: Exception) { main.post { localSpeak(txt) } }
+                      }.start()
                   }
+              }
+
+              private fun localSpeak(t: String) {
+                  if (!ttsReady) { doneSpeaking(); return }
+                  tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "noor")
+              }
+
+              private fun cloudSpeak(t: String, key: String) {
+                  val v = prefs.getString("gv", "Sulafat") ?: "Sulafat"
+                  val body = JSONObject()
+                      .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", "Say in a soft, warm and gentle voice: " + t)))))
+                      .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
+                          .put("speechConfig", JSONObject().put("voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", v)))))
+                  val u = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-tts-preview:generateContent?key=" + URLEncoder.encode(key, "UTF-8")
+                  val c = URL(u).openConnection() as HttpURLConnection
+                  c.requestMethod = "POST"
+                  c.setRequestProperty("Content-Type", "application/json")
+                  c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 30000
+                  c.outputStream.use { it.write(body.toString().toByteArray()) }
+                  val code = c.responseCode
+                  val s = (if (code in 200..299) c.inputStream else c.errorStream).bufferedReader().readText()
+                  if (code !in 200..299) throw Exception(s)
+                  val parts = JSONObject(s).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                  var b64 = ""
+                  for (k in 0 until parts.length()) {
+                      val d = parts.getJSONObject(k).optJSONObject("inlineData")
+                      if (d != null) b64 = d.getString("data")
+                  }
+                  if (b64.isEmpty()) throw Exception("no audio")
+                  val pcm = Base64.decode(b64, Base64.DEFAULT)
+                  val at = AudioTrack.Builder()
+                      .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                      .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(24000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                      .setBufferSizeInBytes(pcm.size)
+                      .setTransferMode(AudioTrack.MODE_STATIC)
+                      .build()
+                  at.write(pcm, 0, pcm.size)
+                  at.setNotificationMarkerPosition(pcm.size / 2)
+                  at.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
+                      override fun onMarkerReached(tr: AudioTrack?) { tr?.release(); doneSpeaking() }
+                      override fun onPeriodicNotification(tr: AudioTrack?) {}
+                  }, main)
+                  at.play()
               }
 
               private fun listen() {
@@ -304,6 +488,7 @@ jobs:
                   i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
                   i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
                   i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+                  state("Sun rahi hoon...")
                   r.startListening(i)
               }
 
@@ -319,7 +504,9 @@ jobs:
                   process(cmd)
               }
 
-              private fun process(cmd: String) {
+              fun process(cmd: String) {
+                  log("User", cmd)
+                  state("Soch rahi hoon...")
                   if (listOf("unlock", "अनलॉक", "انلاک").any { cmd.contains(it) }) {
                       say("Unlock Android mujhe karne nahi deta. Aap fingerprint ya PIN se kholein.", "अनलॉक एंड्रॉइड मुझे करने नहीं देता। आप फिंगरप्रिंट या पिन से खोलें।"); return
                   }
